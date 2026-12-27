@@ -5,7 +5,15 @@ from types import SimpleNamespace
 
 os.environ["FAILOVARR_NO_AUTOSTART"] = "1"
 
-from failovarr.domains import DomainSpec, _json_compatible, _prepare_desired_records, _validate_records, apply_local_overrides
+from failovarr.domains import (
+    DomainSpec,
+    _json_compatible,
+    _prepare_desired_records,
+    _validate_records,
+    _with_optional_fields,
+    apply_local_overrides,
+)
+from failovarr.planner import plan_records
 
 
 class OverrideTests(unittest.TestCase):
@@ -74,6 +82,71 @@ class OverrideTests(unittest.TestCase):
                     )
                     self.assertEqual(desired[0]["is_active"], policy != "disabled")
                     self.assertEqual(blocked, [7] if policy == "block" else [])
+
+
+class OptionalFieldTests(unittest.TestCase):
+    """Main and Follower may run Dispatcharr versions with different columns."""
+
+    CONFIG = SimpleNamespace(
+        local_overrides={}, protected_records={}, protected_output_profile_ids=(),
+    )
+    CURRENT_SPEC = DomainSpec("channel_groups", None, ("id", "name", "sort_order"), "name")
+    LEGACY_SPEC = DomainSpec("channel_groups", None, ("id", "name"), "name")
+
+    def test_column_is_used_only_when_the_local_model_defines_it(self):
+        def model(*names):
+            return SimpleNamespace(_meta=SimpleNamespace(
+                concrete_fields=[SimpleNamespace(name=name) for name in names],
+            ))
+
+        legacy = DomainSpec("channel_groups", model("id", "name"), ("id", "name"), "name")
+        current = DomainSpec(
+            "channel_groups", model("id", "name", "sort_order"), ("id", "name"), "name",
+        )
+        self.assertEqual(_with_optional_fields(legacy).fields, ("id", "name"))
+        self.assertEqual(
+            _with_optional_fields(current).fields, ("id", "name", "sort_order"),
+        )
+
+    def test_main_order_replaces_follower_order(self):
+        local = [{"id": 1, "name": "News", "sort_order": 5}]
+        for order in (2, None):
+            with self.subTest(order=order):
+                source = [{"id": 1, "name": "News", "sort_order": order}]
+                _validate_records(self.CURRENT_SPEC, source)
+                desired, _ = _prepare_desired_records(
+                    self.CURRENT_SPEC, source, local, self.CONFIG,
+                )
+                plan = plan_records(local, desired, natural_key="name", allow_deletes=False)
+                self.assertEqual(plan["update"][0]["changes"]["sort_order"]["to"], order)
+
+    def test_older_main_keeps_follower_value_and_defaults_new_rows(self):
+        source = [{"id": 1, "name": "News"}, {"id": 2, "name": "Sport"}]
+        # Initialization may give an existing group another ID.
+        local = [{"id": 9, "name": "News", "sort_order": 5}]
+        _validate_records(self.CURRENT_SPEC, source)
+        desired, _ = _prepare_desired_records(
+            self.CURRENT_SPEC, source, local, self.CONFIG,
+        )
+        self.assertEqual(desired, [
+            {"id": 1, "name": "News", "sort_order": 5},
+            {"id": 2, "name": "Sport", "sort_order": None},
+        ])
+
+    def test_older_follower_ignores_a_column_its_model_lacks(self):
+        source = [{"id": 1, "name": "News", "sort_order": 2}]
+        _validate_records(self.LEGACY_SPEC, source)
+        desired, _ = _prepare_desired_records(
+            self.LEGACY_SPEC, source, [{"id": 1, "name": "News"}], self.CONFIG,
+        )
+        self.assertEqual(desired, [{"id": 1, "name": "News"}])
+
+    def test_other_schema_differences_are_still_rejected(self):
+        for record in ({"id": 1}, {"id": 1, "name": "News", "surprise": 1}):
+            with self.subTest(record=record), self.assertRaisesRegex(
+                ValueError, "invalid schema",
+            ):
+                _validate_records(self.CURRENT_SPEC, [record])
 
 
 class LifecycleSchemaTests(unittest.TestCase):

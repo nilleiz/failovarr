@@ -24,6 +24,10 @@ already applied for this Follower scope. It is not an import failure.
 Returning nodes always begin as Followers of the newer authority. Never restore
 an old Main backup over newer Follower changes.
 
+For 0.8.6, update the Follower first. Failovarr 0.8.5 and older reject bundles
+that contain Channel Group order or radio classification and leave their data
+unchanged.
+
 For 0.8.5, update the Follower first so it can read format-3 bundles. Then
 update Main and export a fresh bundle. Preview selected user accounts and
 relationships before the normal import. Formats 1 and 2 continue to import

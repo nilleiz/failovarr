@@ -191,6 +191,21 @@ def upsert_without_signals(model, record_id: int, **values):
         model.objects.bulk_create([model(id=record_id, **values)])
 
 
+# Columns that only newer Dispatcharr releases define. The values differ from
+# the model defaults, so a dropped column is visible on the Follower.
+OPTIONAL_COLUMNS = {
+    ChannelGroup: {"sort_order": 3},
+    Stream: {"is_radio": True},
+    Channel: {"is_radio": True},
+    ChannelOverride: {"is_radio": False},
+}
+
+
+def optional_columns(model):
+    available = {field.name for field in model._meta.concrete_fields}
+    return {name: value for name, value in OPTIONAL_COLUMNS[model].items() if name in available}
+
+
 def cleanup_graph():
     # Delete only the dedicated synthetic IDs, in reverse dependency order.
     ChannelOverride.objects.filter(pk=7311).delete()
@@ -277,7 +292,10 @@ def prepare_graph():
         icon_url="https://assets.invalid/synthetic-guide.png",
         epg_source_id=7305,
     )
-    upsert_without_signals(ChannelGroup, 7307, name="Synthetic Group")
+    upsert_without_signals(
+        ChannelGroup, 7307, name="Synthetic Group",
+        **optional_columns(ChannelGroup),
+    )
     upsert_without_signals(
         Logo,
         7308,
@@ -304,6 +322,7 @@ def prepare_graph():
         catchup_days=2,
         is_stale=False,
         last_seen=LIFECYCLE_MAIN_AT,
+        **optional_columns(Stream),
     )
     upsert_without_signals(
         Channel,
@@ -324,6 +343,7 @@ def prepare_graph():
         is_catchup=True,
         catchup_days=2,
         hidden_from_output=False,
+        **optional_columns(Channel),
     )
     upsert_without_signals(
         ChannelOverride,
@@ -337,6 +357,7 @@ def prepare_graph():
         tvc_guide_stationid="synthetic-station",
         epg_data_id=7306,
         stream_profile_id=None,
+        **optional_columns(ChannelOverride),
     )
     upsert_without_signals(ChannelProfile, 7312, name="Synthetic Clients")
     upsert_without_signals(
@@ -979,6 +1000,16 @@ elif ACTION == "apply_graph_verify":
             channel_stream.channel_id == 7310 and channel_stream.stream_id == 7309,
             group_account.channel_group_id == 7307 and group_account.m3u_account_id == 7302,
         )),
+        "optional_columns_preserved": all(
+            model.objects.filter(pk=record_id, **optional_columns(model)).exists()
+            for model, record_id in (
+                (ChannelGroup, 7307), (Stream, 7309), (Channel, 7310), (ChannelOverride, 7311),
+            )
+        ),
+        # Shows which columns this Dispatcharr image could actually exercise.
+        "optional_columns_tested": sorted(
+            f"{model.__name__}.{name}" for model in OPTIONAL_COLUMNS for name in optional_columns(model)
+        ),
     }
     emit(probe, all((
         preview.get("status") == "preview",
@@ -993,6 +1024,7 @@ elif ACTION == "apply_graph_verify":
         probe["cron_schedules_preserved"],
         probe["stable_channel_uuid"],
         probe["relations_preserved"],
+        probe["optional_columns_preserved"],
     )))
 
 elif ACTION == "prepare_lifecycle_drift_slave":

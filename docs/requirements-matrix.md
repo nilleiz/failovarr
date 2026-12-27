@@ -1,3 +1,13 @@
+# 0.8.6 Dispatcharr 0.35 support gate
+
+| ID | Requirement | Implementation | Acceptance evidence | Status |
+| --- | --- | --- | --- | --- |
+| P806-01 | Channel Group order (`sort_order`, Dispatcharr 0.35) and the radio classification (`is_radio`, Dispatcharr 0.32) of Streams, Channels and Channel Overrides must reach the Follower. | Add these columns to their domains only when the local Dispatcharr model defines them. | Domain unit tests; synthetic-cluster graph scenario on an image that defines the columns. | implemented; CI pending |
+| P806-02 | Main and Follower may run different Dispatcharr versions. | A Follower keeps its local value (or the model default for a new row) when the bundle lacks an optional column, and ignores an optional column its own model lacks. All other schema differences remain errors. | Domain unit tests for both directions and for unknown columns. | implemented; CI pending |
+| P806-03 | A slow host must not prevent replication from starting after a container start. | Keep a Setup Assistant helper that is still booting across autostart attempts instead of terminating it after each eight-second health wait; replace it only after a 120-second grace period. | Service unit tests; operator observation of a Cold Standby start. | implemented; CI pending |
+| P806-04 | A failed autostart must name its cause without exposing settings. | Log the last exception type and state that replication is not running. | Autostart unit test. | implemented; CI pending |
+| P806-05 | New `proxy_settings` and `stream_settings` members of Dispatcharr 0.35 replicate unchanged. | No code change: Settings values are opaque JSON, and Dispatcharr fills missing members when it reads them. | Source review of Dispatcharr v0.34.1 and v0.35.1. | verified by review |
+
 # Dispatcharr release compatibility watch
 
 | ID | Requirement | Implementation | Acceptance evidence | Status |
