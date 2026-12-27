@@ -213,6 +213,9 @@ def _specs() -> dict[str, DomainSpec]:
                 "auto_sync_channel_end", "is_stale", "last_seen",
             ),
             ("channel_group_id", "m3u_account_id"),
+            # This leaf relation is identified by its endpoints; its local
+            # primary key is not referenced by another replicated domain.
+            surrogate_id=True,
         ),
     )
     return {spec.name: _with_optional_fields(spec) for spec in ordered}
