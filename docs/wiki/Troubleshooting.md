@@ -74,6 +74,11 @@ uWSGI workers. If status says stopped after a save, check whether automatic
 start was deliberately disabled and inspect `[Failovarr]` lines
 in container logs.
 
+`Could not auto-start after 8 attempts` means that replication is not running
+on this node. The message names the last error type. `SetupHelperNotReady`
+means that the Setup Assistant process did not answer in time, usually because
+the host was busy. Start the background service from the plugin actions.
+
 uWSGI `Broken pipe` messages during browser logout, refresh or navigation are
 client disconnects, not a plugin replication failure. Investigate plugin log
 entries that explicitly carry the `[Failovarr]` prefix instead.

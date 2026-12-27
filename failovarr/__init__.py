@@ -36,7 +36,14 @@ _service_lock = threading.Lock()
 _service: BackgroundService | None = None
 _setup_lock = threading.Lock()
 _setup_process: subprocess.Popen | None = None
+_setup_started_at = 0.0
+# Longer than the whole autostart window, so retries never restart a boot.
+SETUP_START_GRACE_SECONDS = 120.0
 LEGACY_PLUGIN_DB_KEY = "dispatcharr_redundancy"
+
+
+class SetupHelperNotReady(RuntimeError):
+    """The Setup Assistant helper has not answered its health check yet."""
 
 
 def _legacy_plugin_is_enabled() -> bool:
@@ -150,7 +157,7 @@ def _wait_for_setup_health(process: subprocess.Popen, timeout: float = 8.0) -> b
 
 
 def _start_setup(settings, action_logger, rotate_token: bool = False) -> str:
-    global _setup_process
+    global _setup_process, _setup_started_at
     from apps.plugins.models import PluginConfig
 
     with _setup_lock:
@@ -170,25 +177,36 @@ def _start_setup(settings, action_logger, rotate_token: bool = False) -> str:
         )
         if _setup_is_healthy():
             return url
-        if _setup_process and _setup_process.poll() is None:
+        booting = _setup_process is not None and _setup_process.poll() is None
+        if booting and time.monotonic() - _setup_started_at >= SETUP_START_GRACE_SECONDS:
             _setup_process.terminate()
             _setup_process.wait(timeout=3)
-        env = os.environ.copy()
-        env["FAILOVARR_NO_AUTOSTART"] = "1"
-        package_parent = str(Path(__file__).resolve().parent.parent)
-        env["PYTHONPATH"] = os.pathsep.join(filter(None, (
-            package_parent, env.get("PYTHONPATH", ""),
-        )))
-        _setup_process = subprocess.Popen(
-            [_python_interpreter(), "-m", "failovarr.setup_process", "9192"],
-            stdin=subprocess.DEVNULL, stdout=None, stderr=None, env=env, close_fds=True,
-        )
+            booting = False
+        if not booting:
+            env = os.environ.copy()
+            env["FAILOVARR_NO_AUTOSTART"] = "1"
+            package_parent = str(Path(__file__).resolve().parent.parent)
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, (
+                package_parent, env.get("PYTHONPATH", ""),
+            )))
+            _setup_process = subprocess.Popen(
+                [_python_interpreter(), "-m", "failovarr.setup_process", "9192"],
+                stdin=subprocess.DEVNULL, stdout=None, stderr=None, env=env, close_fds=True,
+            )
+            _setup_started_at = time.monotonic()
         if not _wait_for_setup_health(_setup_process):
-            code = _setup_process.poll()
-            if code is None:
-                _setup_process.terminate()
+            # The helper loads Django and every enabled plugin, which can take
+            # longer than one health wait on a busy host. Leave it running so
+            # the next attempt continues this boot instead of restarting it.
+            if _setup_process.poll() is None:
+                raise SetupHelperNotReady(
+                    "Setup assistant helper is still starting; try again in a moment"
+                )
+            # Also reached when another worker's helper holds the file lock.
             _setup_process = None
-            raise RuntimeError("Setup assistant helper did not become healthy")
+            raise SetupHelperNotReady(
+                "Setup assistant helper exited before it became healthy; try again in a moment"
+            )
         # Every uWSGI worker performs the health check. The helper itself
         # logs its single startup at INFO; this per-worker confirmation is
         # useful only for diagnostics.

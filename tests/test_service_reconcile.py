@@ -1,6 +1,8 @@
 import os
 import inspect
 import threading
+import time
+import types
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
@@ -49,6 +51,44 @@ class ServiceReconcileTests(unittest.TestCase):
         source = inspect.getsource(plugin._start_setup)
         self.assertIn('action_logger.debug("Setup assistant helper is healthy")', source)
         self.assertNotIn('action_logger.info("Setup assistant helper is healthy")', source)
+
+    def _start_unhealthy_setup(self, process, age_seconds):
+        """Run one start attempt whose health wait expires; return Popen."""
+        models = types.ModuleType("apps.plugins.models")
+        models.PluginConfig = Mock()
+        models.PluginConfig.objects.get.return_value = Mock(settings={})
+        replacement = Mock()
+        replacement.poll.return_value = None
+        with patch.dict("sys.modules", {"apps.plugins.models": models}), patch.object(
+            plugin, "effective_settings", return_value={"setup_access_token": "x" * 24},
+        ), patch.object(plugin, "_setup_is_healthy", return_value=False), patch.object(
+            plugin, "_wait_for_setup_health", return_value=False,
+        ), patch.object(plugin, "_python_interpreter", return_value="python"), patch.object(
+            plugin.subprocess, "Popen", return_value=replacement,
+        ) as popen, patch.object(plugin, "_setup_process", process), patch.object(
+            plugin, "_setup_started_at", time.monotonic() - age_seconds,
+        ):
+            with self.assertRaises(plugin.SetupHelperNotReady):
+                plugin._start_setup({}, Mock())
+        replacement.terminate.assert_not_called()
+        return popen
+
+    def test_booting_setup_helper_survives_a_retry(self):
+        process = Mock()
+        process.poll.return_value = None
+        self._start_unhealthy_setup(process, age_seconds=10).assert_not_called()
+        process.terminate.assert_not_called()
+
+    def test_setup_helper_is_replaced_after_the_grace_period(self):
+        process = Mock()
+        process.poll.return_value = None
+        self._start_unhealthy_setup(
+            process, age_seconds=plugin.SETUP_START_GRACE_SECONDS + 1,
+        ).assert_called_once()
+        process.terminate.assert_called_once()
+
+    def test_first_setup_helper_is_not_stopped_when_the_wait_expires(self):
+        self._start_unhealthy_setup(None, age_seconds=0).assert_called_once()
 
     def test_graceful_flush_is_idempotent_across_stop_signals(self):
         engine = Mock()

@@ -1,11 +1,14 @@
 import os
+import types
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ["FAILOVARR_NO_AUTOSTART"] = "1"
 
 from failovarr.autostart import (
+    AUTOSTART_ATTEMPTS,
     LEADER_KEY,
+    _worker,
     is_dispatcharr_web_process,
     refresh_service_lease,
     release_service_lease,
@@ -57,3 +60,24 @@ class ServiceLeaseTests(unittest.TestCase):
             "failovarr.autostart.time.monotonic", side_effect=[0, 0, 2, 2],
         ), patch("failovarr.autostart.time.sleep"):
             self.assertFalse(wait_for_service_stop(timeout_seconds=1, poll_seconds=0.01))
+
+
+class AutostartFailureTests(unittest.TestCase):
+    def test_final_warning_names_the_error_type_without_its_message(self):
+        models = types.ModuleType("apps.plugins.models")
+        models.PluginConfig = Mock()
+        models.PluginConfig.objects.filter.return_value.first.return_value = Mock(
+            settings={}, enabled=True,
+        )
+        start = Mock(side_effect=TimeoutError("synthetic-private-detail"))
+        with patch.dict("sys.modules", {"apps.plugins.models": models}), patch(
+            "failovarr.node_config.effective_settings", return_value={"auto_start": True},
+        ), patch(
+            "failovarr.config.configuration_issues", return_value=[],
+        ), patch("failovarr.autostart.time.sleep"), self.assertLogs(
+            "dispatcharr.plugins.failovarr", level="WARNING",
+        ) as captured:
+            _worker(start)
+        self.assertEqual(start.call_count, AUTOSTART_ATTEMPTS)
+        self.assertIn("TimeoutError", captured.output[-1])
+        self.assertNotIn("synthetic-private-detail", "".join(captured.output))

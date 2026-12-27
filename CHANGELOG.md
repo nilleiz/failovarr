@@ -2,6 +2,24 @@
 
 All notable changes are documented here.
 
+## 0.8.6 — Development Preview
+
+- Channel Group order (Dispatcharr 0.35) and the radio classification of
+  Streams, Channels and Channel Overrides (Dispatcharr 0.32) are now replicated.
+- Main and Follower may run different Dispatcharr versions: a Follower keeps
+  its local value when the bundle lacks one of these columns and ignores a
+  column that its own version does not have.
+- Channel Group and M3U account relations now reconcile by their two endpoints
+  instead of their local row IDs, which removes false import conflicts.
+- A Cold Standby start reports a blocked import as a warning instead of success.
+- Update the Follower before Main. Failovarr 0.8.5 and older reject bundles
+  that contain the new columns and leave their data unchanged.
+- Fixed the background service not starting on slow hosts. Autostart stopped
+  the Setup Assistant helper every eight seconds while it was still booting;
+  it now keeps waiting for the same helper.
+- A failed autostart now logs the type of the last error instead of a generic
+  ORM message.
+
 ## 0.8.5 — Development Preview
 
 - Version-3 bundles encrypt Dispatcharr user accounts, API keys, password hashes

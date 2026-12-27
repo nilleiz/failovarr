@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import date, datetime, time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from typing import Any, Mapping
 from uuid import UUID
@@ -26,6 +26,16 @@ LIFECYCLE_FIELDS = {
     "channel_group_m3u_accounts": ("is_stale", "last_seen"),
 }
 
+# Columns that only newer Dispatcharr releases define, with the model default
+# for new rows. They replicate when both nodes know them and never block an
+# import between different Dispatcharr versions.
+OPTIONAL_FIELDS: dict[str, dict[str, Any]] = {
+    "channel_groups": {"sort_order": None},    # Dispatcharr 0.35
+    "streams": {"is_radio": False},            # Dispatcharr 0.32
+    "channels": {"is_radio": False},           # Dispatcharr 0.32
+    "channel_overrides": {"is_radio": None},   # Dispatcharr 0.32
+}
+
 
 @dataclass(frozen=True)
 class DomainSpec:
@@ -41,6 +51,16 @@ class DomainSpec:
     @property
     def model_fields(self) -> tuple[str, ...]:
         return tuple(field for field in self.fields if field not in self.virtual_fields)
+
+
+def _with_optional_fields(spec: DomainSpec) -> DomainSpec:
+    """Add the optional columns that the local Dispatcharr model defines."""
+    optional = OPTIONAL_FIELDS.get(spec.name)
+    if not optional:
+        return spec
+    available = {field.name for field in spec.model._meta.concrete_fields}
+    present = tuple(field for field in optional if field in available)
+    return replace(spec, fields=spec.fields + present)
 
 
 def _specs() -> dict[str, DomainSpec]:
@@ -193,9 +213,12 @@ def _specs() -> dict[str, DomainSpec]:
                 "auto_sync_channel_end", "is_stale", "last_seen",
             ),
             ("channel_group_id", "m3u_account_id"),
+            # This leaf relation is identified by its endpoints; its local
+            # primary key is not referenced by another replicated domain.
+            surrogate_id=True,
         ),
     )
-    return {spec.name: spec for spec in ordered}
+    return {spec.name: _with_optional_fields(spec) for spec in ordered}
 
 
 def _selected_specs(config: ReplicationConfig) -> list[DomainSpec]:
@@ -292,12 +315,47 @@ def apply_local_overrides(
     return result
 
 
+def _align_optional_fields(
+    spec: DomainSpec,
+    incoming: list[dict[str, Any]],
+    current: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Fit incoming rows to the optional columns of the local model.
+
+    A column that Main did not send keeps its local value, so an older Main
+    cannot reset it. A column the local model lacks is dropped.
+    """
+    optional = OPTIONAL_FIELDS.get(spec.name)
+    if not optional:
+        return incoming
+    local_fields = [field for field in optional if field in spec.fields]
+    current_by_identity = {
+        identity_value(row, spec.natural_key): row for row in current
+    }
+    aligned = []
+    for source in incoming:
+        record = {
+            key: value for key, value in source.items()
+            if key not in optional or key in spec.fields
+        }
+        missing = [field for field in local_fields if field not in record]
+        if missing:
+            existing = current_by_identity.get(
+                identity_value(record, spec.natural_key), {},
+            )
+            for field in missing:
+                record[field] = existing.get(field, optional[field])
+        aligned.append(record)
+    return aligned
+
+
 def _prepare_desired_records(
     spec: DomainSpec,
     incoming: list[dict[str, Any]],
     current: list[dict[str, Any]],
     config: ReplicationConfig,
 ) -> tuple[list[dict[str, Any]], list[int]]:
+    incoming = _align_optional_fields(spec, incoming, current)
     desired = apply_local_overrides(
         spec.name, incoming, config.local_overrides, spec.natural_key, spec.fields,
     )
@@ -342,14 +400,15 @@ def _prepare_desired_records(
 
 def _validate_records(spec: DomainSpec, records: list[dict[str, Any]]) -> None:
     expected = set(spec.fields)
+    optional = set(OPTIONAL_FIELDS.get(spec.name, ()))
     seen_ids: set[int] = set()
     identity_keys = tuple(dict.fromkeys((spec.natural_key, *spec.unique_keys)))
     seen_unique: dict[IdentityKey, set[Any]] = {key: set() for key in identity_keys}
     for index, record in enumerate(records):
         actual = set(record)
-        if actual != expected:
-            missing = sorted(expected - actual)
-            unknown = sorted(actual - expected)
+        missing = sorted(expected - actual - optional)
+        unknown = sorted(actual - expected - optional)
+        if missing or unknown:
             raise ValueError(
                 f"Domain {spec.name} record {index} has invalid schema "
                 f"(missing={missing}, unknown={unknown})"

@@ -20,6 +20,7 @@ LEADER_KEY = "failovarr:service_owner"
 STOP_KEY = "failovarr:stop_requested"
 FLUSH_KEY = "failovarr:flush_before_stop"
 LEASE_TTL_SECONDS = 30
+AUTOSTART_ATTEMPTS = 8
 
 
 class ServiceAlreadyRunning(RuntimeError):
@@ -136,7 +137,8 @@ def is_dispatcharr_web_process() -> bool:
 
 def _worker(start_callback) -> None:
     time.sleep(5)
-    for attempt in range(8):
+    last_error = "plugin record not found"
+    for attempt in range(AUTOSTART_ATTEMPTS):
         if attempt:
             time.sleep(3)
         try:
@@ -145,6 +147,7 @@ def _worker(start_callback) -> None:
                 "failovarr", "failovarr",
             ]).first()
             if config is None:
+                last_error = "plugin record not found"
                 continue
             # Guided setup persists the complete contract node-locally.  The
             # original implementation only inspected PluginConfig.settings,
@@ -170,6 +173,12 @@ def _worker(start_callback) -> None:
                 logger.debug("Another Dispatcharr worker owns the redundancy service")
             return
         except Exception as exc:
+            # Only the type is logged: messages may contain addresses or paths.
+            last_error = type(exc).__name__
             logger.debug("Autostart attempt %s is waiting for Dispatcharr", attempt + 1)
             logger.debug("Redundancy autostart detail", exc_info=True)
-    logger.warning("Could not auto-start after waiting for the ORM")
+    logger.warning(
+        "Could not auto-start after %s attempts (last error: %s); "
+        "replication is not running",
+        AUTOSTART_ATTEMPTS, last_error,
+    )
