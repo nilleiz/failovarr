@@ -966,10 +966,16 @@ class ReplicationEngine:
             updated["client_serving"] = False
             self.state_store.write_state(updated)
         result = self.apply_latest()
-        self.logger.info(
-            "Cold-standby startup followed newer node %s (sequence=%s)",
-            payload["source_node"], payload["sequence"],
-        )
+        if result.get("status") == "applied":
+            self.logger.info(
+                "Cold-standby startup followed newer node %s (sequence=%s)",
+                payload["source_node"], payload["sequence"],
+            )
+        else:
+            self.logger.warning(
+                "Cold-standby startup import did not apply (sequence=%s status=%s reason=%s)",
+                payload["sequence"], result.get("status"), result.get("reason", "domain_conflicts"),
+            )
         return result
 
     def process_handoff(self) -> dict[str, Any] | None:

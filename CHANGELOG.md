@@ -9,6 +9,9 @@ All notable changes are documented here.
 - Main and Follower may run different Dispatcharr versions: a Follower keeps
   its local value when the bundle lacks one of these columns and ignores a
   column that its own version does not have.
+- Channel Group and M3U account relations now reconcile by their two endpoints
+  instead of their local row IDs, which removes false import conflicts.
+- A Cold Standby start reports a blocked import as a warning instead of success.
 - Update the Follower before Main. Failovarr 0.8.5 and older reject bundles
   that contain the new columns and leave their data unchanged.
 - Fixed the background service not starting on slow hosts. Autostart stopped
